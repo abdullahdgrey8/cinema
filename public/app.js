@@ -1591,11 +1591,13 @@ function resetPlaybackAttempt(forceTranscode,resumeTarget){
   active.rescueFrame=null;active.rescueSeekEpoch=0;active.rescueSeekPending=false;
   active.releaseObservation=createReleaseObservation(performance.now());
 }
-async function selectFile(forceTranscode=false,retry=false,observeStart=false){
+async function selectFile(forceTranscode=false,retry=false,observeStart=false,audioIndex){
   if(!active?.files.length||active.preparedOnly||$('#file-select').value==='')return;
   warmFlow.clear();rescueFlow.close();fastStartFlow.clear();
   if(!retry)active.networkRetried=false;
   const hadMedia=Boolean(active.url||active.hasPlayed);
+  const audioPosition=audioIndex!==undefined?$('#video').currentTime:null;
+  const chosenAudio=audioIndex;
   active.allowStartMemory=false;
   saveProgress();clearTimeout(watchTimer);
   const generation=++playGeneration;
@@ -1603,12 +1605,14 @@ async function selectFile(forceTranscode=false,retry=false,observeStart=false){
   const saved=watchRecord(active.hash,active.index);
   const held=Boolean(active.watchedTarget);
   resetPlaybackAttempt(forceTranscode,held||saved?.finished?0:Number(saved?.time)||0);
+  if(audioPosition!==null)active.resumeTarget=audioPosition;
   if(held)active.userPaused=true;
   renderWatchedPlayer();
   renderResumeChoice();$('#startup-diagnostic').textContent='';if(!retry||!$('#player-placeholder').hidden)showOpeningCover('prepare');$('#retry-player').disabled=true;setPlaybackStatus('You can keep browsing while we get it ready.','Getting your video ready');
   const memoryStart=active.sourceMemoryStart=makeSourceMemoryStart(generation,observeStart&&!hadMedia&&!retry&&!forceTranscode);
   try{
     const state=await api('/api/prepare',{hash:active.hash,index:active.index,forceTranscode,retry,
+      ...(chosenAudio!==undefined?{audioIndex:chosenAudio}:{}),
       ...(memoryStart?{rememberStart:true}:{}),...(active.appointment?{appointment:active.appointment}:{})});
     if(generation!==playGeneration)return;
     bindSourceMemoryStart(memoryStart,state);
@@ -1754,12 +1758,64 @@ function attachPlayback(state,generation){
     void loadHls().then(attachHls).catch(()=>attachHls(null));
   }
 }
+function renderEmbeddedTracks(state,generation){
+  const tracks=state.embeddedTracks||[];
+  if(!tracks.length)return;
+  const audio=tracks.filter(track=>track.type==='audio'),subs=tracks.filter(track=>track.type==='subtitle');
+  function control(id,panel,title,items){
+    let select=document.getElementById(id);
+    if(!select){
+      const label=document.createElement('label');label.textContent=title;
+      select=document.createElement('select');select.id=id;select.setAttribute('aria-label',title);
+      label.append(select);$(panel).querySelector('.player-sheet').prepend(label);
+    }
+    select.parentElement.hidden=!items.length;
+    const signature=JSON.stringify(items);
+    if(select.dataset.tracks!==signature){
+      select.dataset.tracks=signature;
+      select.replaceChildren(...items.map(track=>{
+        const option=document.createElement('option');option.value=track.index;
+        option.textContent=track.title||[track.language,track.codec,'Track '+(track.index+1)].join(' · ');
+        option.disabled=track.supported===false;
+        if(option.disabled)option.textContent+=' · image subtitles';
+        return option;
+      }));
+    }
+    return select;
+  }
+  const sound=control('embedded-audio','#audio-panel','Audio track',audio);
+  if(audio.length){
+    $('#audio-panel').hidden=false;
+    sound.value=String(state.selectedAudio);
+  }
+  sound.onchange=()=>{
+    if(generation!==playGeneration)return;
+    void selectFile(true,true,false,Number(sound.value));
+  };
+  const captions=control('embedded-subtitles','#subtitle-panel','Subtitles in this video',
+    [{index:-1,title:'Off / use searched or imported subtitles',supported:true},...subs]);
+  captions.parentElement.hidden=!subs.length;
+  captions.onchange=async()=>{
+    if(generation!==playGeneration)return;
+    const selection=Number(captions.value),attachment=active;
+    if(selection===-1){$('#subtitle-enabled').checked=false;$('#subtitle-enabled').dispatchEvent(new Event('change'));return;}
+    captions.disabled=true;
+    $('#subtitle-status').textContent='Reading subtitles from the video…';
+    try{
+      const record=await api('/api/subtitles/embedded',{hash:active.hash,index:active.index,streamIndex:selection});
+      if(active===attachment&&generation===playGeneration)enrichment.selectEmbedded(record);
+    }catch(error){
+      if(active===attachment&&generation===playGeneration){$('#subtitle-status').textContent=error.message;captions.value='-1';}
+    }finally{captions.disabled=false;}
+  };
+}
 function renderPlayback(state,generation){
   if(!active||generation!==playGeneration)return;
   const failed=['error','unsupported'].includes(state.status);
   if(failed)active.hlsRecovery=null;
   if(active.sourceMemoryStart?.sessionId&&active.sourceMemoryStart.sessionId!==state.sessionId)cancelSourceMemory();
   playerAudio.refresh(state.url,state.audio);
+  renderEmbeddedTracks(state,generation);
   active.backendState=state;active.sourceComplete=state.mode==='hls'?state.complete===true:state.progress>=1||state.complete===true;const t=library.find(t=>t.hash===active.hash);updatePlayerTransfer(t,state.download);$('#priority-note').textContent=state.priorityNote||'';
   schedulePlaybackMap();
   textIfChanged('#player-stream-status',state.message);

@@ -294,5 +294,6 @@ export function createEnrichment({api, clean, escape, onChange, getActive, getLi
   $('#subtitle-offset').addEventListener('input',applyOffset);
   $('#subtitle-remove').addEventListener('click',()=>{subtitleSelection++;const k=currentKey();detachTrack();delete subtitleHistory[k];storage('cinema-subtitles',subtitleHistory);onCaptionChange?.();$('#subtitle-enabled').checked=false;subtitleStatus('Subtitles removed from this video. The saved subtitle file is kept.');});
   return {searchCatalog,cancelCatalog,poster,metadata,remember,fileChanged,detachTrack,sceneCues,sceneTrackIdentity,sceneEditionTrack,savedRescueSubtitle,savedCalendarCaption,watchedCaption,soundTrack,openSubtitleSettings,
+    selectEmbedded:record=>attachTrack(record),
     refreshScenes:sceneFinder.refresh,restoreTrack:()=>{if(currentTrack)attachTrack(currentTrack,false);}};
 }

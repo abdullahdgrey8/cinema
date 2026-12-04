@@ -1838,9 +1838,11 @@ export function createMedia({qb, rawQb, sceneReader, sceneEpoch=()=>null, local,
   }
 
   async function loadCompleted(session,item) {
+    if(session.audioIndex!==undefined)return false;
     if(session.checkedDisk)return false;session.checkedDisk=true;
     try {
       const saved=JSON.parse(await fsp.readFile(path.join(hlsRoot,session.key,'completed.json'),'utf8'));
+      if(saved.audioIndex!==undefined)return false;
       if(saved.size!==item.f.size||!/^[a-f\d]{12}$/i.test(saved.run))return false;
       const folder=path.resolve(hlsRoot,session.key,saved.run);
       if(cacheReserved(folder))return false;
@@ -2016,7 +2018,7 @@ export function createMedia({qb, rawQb, sceneReader, sceneEpoch=()=>null, local,
       }
       if(waitExpired)abortRoleProbe(session);
     }
-    const alternate=waitExpired?null:takeRoleResult(session);
+    const alternate=waitExpired||session.audioIndex!==undefined?null:takeRoleResult(session);
     session.url=`/hls/${session.key}/${session.run}/index.m3u8`;
     const video=session.probe.streams.find(s=>s.codec_type==='video');
     const canCopy=!session.forceVideoEncode&&video.codec_name==='h264' && ['yuv420p','yuvj420p'].includes(video.pix_fmt||'yuv420p');session.copyVideo=canCopy;
@@ -2035,7 +2037,7 @@ export function createMedia({qb, rawQb, sceneReader, sceneEpoch=()=>null, local,
     if(alternate)session.audioRun={run,folder,target,ordinal:alternate.ordinal,source:alternate.source,renditions:{},alignment:null};
     const extraMap=alternate?['-map','0:a:'+alternate.ordinal]:[],extraCodec=alternate?['-c:a:1','copy']:[];
     const args=['-hide_banner','-loglevel','warning','-nostdin','-y','-fflags','+genpts',...copyProgress,...inputOptions(session),
-      '-i',sourceUrl(session,run),'-map','0:v:0','-map',alternate?'0:a:0':'0:a:0?',...extraMap,...videoArgs,
+      '-i',sourceUrl(session,run),'-map','0:v:0','-map',session.audioIndex!==undefined?'0:'+session.audioIndex:alternate?'0:a:0':'0:a:0?',...extraMap,...videoArgs,
       '-c:a','aac','-ac','2','-b:a','160k',...extraCodec,'-max_muxing_queue_size','1024','-progress','pipe:1','-nostats',...mux];
     const closeWatch=watchPlaylist(session,folder);
     let child;
@@ -2074,7 +2076,7 @@ export function createMedia({qb, rawQb, sceneReader, sceneEpoch=()=>null, local,
           session.complete=true;session.readyAt||=Date.now();session.status='ready';session.message='Ready to play. Your original download and playback copy are kept.';
           const [dialogue,audio]=await Promise.all([finishDialogueRun(session,current),audioWork]);
           if(stopping||session.cancelled||session.suspended||session.stopRequested||session.child!==child)return;
-          await fsp.writeFile(path.join(hlsRoot,session.key,'completed.json'),JSON.stringify({run:session.run,size:session.fileSize,
+          await fsp.writeFile(path.join(hlsRoot,session.key,'completed.json'),JSON.stringify({audioIndex:session.audioIndex,run:session.run,size:session.fileSize,
             duration:session.duration||session.generatedDuration,...(dialogue?{dialogue}:{}),...(audio?{audio}:{})})).catch(()=>{});
         }else {session.complete=false;session.status='error';session.message=playlist.includes('#EXTINF:')?'The playback stream was interrupted before the video finished. Your download is kept. Retry playback to continue preparing it.':'The video converter produced no playable segments. Retry playback or choose another source.';}
       }else {session.status='error';session.message=spawnError?'The video converter could not start. Restart Cinema.':'Playback preparation was interrupted. Check that qBittorrent is downloading, then retry. Your original file is kept.';session.diagnostic=details;}
@@ -2105,7 +2107,11 @@ export function createMedia({qb, rawQb, sceneReader, sceneEpoch=()=>null, local,
         return;
       }
       if(session.complete)return;
-      if(await loadCompleted(session,item)){abortRoleProbe(session);return;}
+      if(await loadCompleted(session,item)){
+        abortRoleProbe(session);
+        if(!session.probe)session.probe=await runProbe(session);
+        return;
+      }
       if(session.cancelled||session.suspended||session.finalizing||stopping)return;
       if(item.offset===undefined && item.f.progress<1) {session.status='buffering';session.message='Waiting for this file to finish: its exact torrent piece layout could not be verified.';return;}
       if(session.child)return; // Playlist publication is independent of qBittorrent reads.
@@ -2184,6 +2190,11 @@ export function createMedia({qb, rawQb, sceneReader, sceneEpoch=()=>null, local,
   }
   const scheduler=setInterval(()=>void pump(),750);scheduler.unref();
   function serialize(session) {
+    const embeddedTracks=(session.probe?.streams||[]).filter(stream=>['audio','subtitle'].includes(stream.codec_type)).map(stream=>({
+      index:stream.index,type:stream.codec_type,codec:stream.codec_name,language:stream.tags?.language||'und',
+      title:String(stream.tags?.title||'').slice(0,160),default:Boolean(stream.disposition?.default),
+      supported:stream.codec_type==='audio'||['subrip','ass','ssa','webvtt','mov_text','text'].includes(stream.codec_name),
+    }));
     const item=session.item,t=item?.t||{};
     const target=session.buffer?.target||0;
     const focused=priorities.get(session.hash),deferred=focused?.index===session.index?focused.files.filter(f=>f.priority>0&&f.applied===0).length:0;
@@ -2207,9 +2218,34 @@ export function createMedia({qb, rawQb, sceneReader, sceneEpoch=()=>null, local,
       copyFallback:session.copyFallback||null,
       ...(session.audioRoleTiming?{audioRole:session.audioRoleTiming}:{}),
     };
-    return {hash:session.hash,index:session.index,sessionId:session.sessionId,status:session.status,message:session.message,mode:session.mode||null,stage:session.status==='ready'?'streaming':session.child?'segments':session.stage||'opening',startup,headerProgress:session.header?.progress,url:session.status==='ready'?session.url:undefined,progress:clamp(item?.f.progress),bufferProgress:clamp(session.buffer?.ratio),bufferedBytes:session.buffer?.bytes||0,bufferTarget:target,duration:session.duration,availableDuration:session.mode==='hls'?Math.min(session.duration||Infinity,session.publishedDuration||0):undefined,conversionProgress:session.duration?clamp((session.generatedDuration||0)/session.duration):undefined,complete:Boolean(session.complete),deferredFiles:deferred,priorityNote:deferred?'Downloading this video first for streaming. Other files in this download resume automatically when it finishes.':null,download:{speed:t.dlspeed||0,eta:t.eta,seeds:t.num_seeds||0,peers:t.num_leechs||0,state:t.state,progress:clamp(item?.f.progress),totalProgress:totalSize?clamp(totalDone/totalSize):clamp(t.progress)},fileName:item?.f.name,probeFacts:releaseProbeFacts(session.probe),audio:audioRunProjection(session),playable:true};
+    return {hash:session.hash,index:session.index,sessionId:session.sessionId,status:session.status,message:session.message,mode:session.mode||null,stage:session.status==='ready'?'streaming':session.child?'segments':session.stage||'opening',startup,headerProgress:session.header?.progress,url:session.status==='ready'?session.url:undefined,progress:clamp(item?.f.progress),bufferProgress:clamp(session.buffer?.ratio),bufferedBytes:session.buffer?.bytes||0,bufferTarget:target,duration:session.duration,availableDuration:session.mode==='hls'?Math.min(session.duration||Infinity,session.publishedDuration||0):undefined,conversionProgress:session.duration?clamp((session.generatedDuration||0)/session.duration):undefined,complete:Boolean(session.complete),deferredFiles:deferred,priorityNote:deferred?'Downloading this video first for streaming. Other files in this download resume automatically when it finishes.':null,download:{speed:t.dlspeed||0,eta:t.eta,seeds:t.num_seeds||0,peers:t.num_leechs||0,state:t.state,progress:clamp(item?.f.progress),totalProgress:totalSize?clamp(totalDone/totalSize):clamp(t.progress)},fileName:item?.f.name,probeFacts:releaseProbeFacts(session.probe),audio:audioRunProjection(session),embeddedTracks,selectedAudio:session.audioIndex??embeddedTracks.find(track=>track.type==='audio')?.index,playable:true};
+  }
+  async function embeddedSubtitle(hash,index,streamIndex) {
+    const session=sessions.get(validHash(hash)+'-'+Number(index));
+    const track=session?.probe?.streams?.find(stream=>stream.index===streamIndex&&stream.codec_type==='subtitle');
+    if(!track)throw error('This subtitle track is no longer available. Reopen the video.',409);
+    if(!['subrip','ass','ssa','webvtt','mov_text','text'].includes(track.codec_name))
+      throw error('This subtitle uses images. Choose a text subtitle or import an SRT file.',422);
+    const item=await info(hash,index);
+    if(item.f.progress<1)throw error('Embedded subtitles will be available when this video finishes downloading. You can search or import subtitles now.',409);
+    const filename=await resolvePath(item);
+    return new Promise((resolve,reject)=>{
+      const child=spawn(ffmpeg,['-v','error','-nostdin','-i',filename,'-map','0:'+streamIndex,'-f','webvtt','pipe:1'],{windowsHide:true,stdio:['ignore','pipe','ignore']});
+      children.add(child);
+      let output='',failure;
+      const timer=setTimeout(()=>{failure=error('Subtitle extraction took too long. Try another track.',409);child.kill();},20000);
+      child.stdout.on('data',chunk=>{output+=chunk;if(output.length>2*1024*1024){failure=error('Subtitle track is too large.',422);child.kill();}});
+      child.on('error',()=>{failure=error('The subtitle extractor could not start.',503);});
+      child.on('close',code=>{clearTimeout(timer);children.delete(child);if(failure||code!==0)reject(failure||error('This subtitle track could not be read.',422));else resolve(output);});
+    });
   }
   async function prepare(hash,index,options={}) {
+    if(options.audioIndex!==undefined){
+      const previous=sessions.get(validHash(hash)+'-'+Number(index));
+      if(!Number.isInteger(options.audioIndex)||!previous?.probe?.streams?.some(stream=>stream.index===options.audioIndex&&stream.codec_type==='audio'))
+        throw error('Choose an audio track from the current video.',409);
+      options={...options,retry:true,forceTranscode:true};
+    }
     const startedAt=Date.now();
     hash=validHash(hash);
     const sceneSelection=selectSceneForeground();
@@ -2248,6 +2284,7 @@ export function createMedia({qb, rawQb, sceneReader, sceneEpoch=()=>null, local,
   }
   async function prepareSelected(hash,index,options,startedAt,requestOrder,confirmedItem,appointmentBacking) {
     const item=confirmedItem||await info(hash,index);const key=`${hash}-${Number(index)}`;let session=sessions.get(key);
+    const audioIndex=options.audioIndex??session?.audioIndex;
     cancelledHashes.delete(hash);
     let memoryStart=null;
     if(session&&(options.retry||appointmentBacking&&
@@ -2257,6 +2294,8 @@ export function createMedia({qb, rawQb, sceneReader, sceneEpoch=()=>null, local,
     }
     if(!session) {
       session={key,hash,index:Number(index),sessionId:randomBytes(16).toString('hex'),startedAt,status:'buffering',message:'Preparing your video…',item,forceHls:Boolean(options.forceHls||options.forceTranscode||options.mode==='hls')};sessions.set(key,session);
+      session.audioIndex=audioIndex;
+      if(audioIndex!==undefined)session.forceHls=true;
       if(options.sourceMemory&&!options.retry&&!options.forceTranscode&&!options.forceHls&&!options.mode&&
         Number.isFinite(item.f.progress)&&item.f.progress>=0&&item.f.progress<=1){
         const file=sourceMemoryFile(item);
@@ -2433,7 +2472,7 @@ export function createMedia({qb, rawQb, sceneReader, sceneEpoch=()=>null, local,
     if(previewFolder&&rescueProposal.expiresAt>now())runs.add(previewFolder);
     return runs;
   }
-  return {files,plannerFile,watchAppointment,invalidateAppointments,beginAppointmentRemoval,prepare,playback,stream,serveHls,cancel,remove,shutdown,protectedCacheRuns,consumeSourceMemoryStart,
+  return {embeddedSubtitle,files,plannerFile,watchAppointment,invalidateAppointments,beginAppointmentRemoval,prepare,playback,stream,serveHls,cancel,remove,shutdown,protectedCacheRuns,consumeSourceMemoryStart,
     previewScene:scenePreview.start,invalidateScenePreview:scenePreview.cancel,
     warmOptions,warmSwitch,warmStatus,warmReturn,warmDismiss,rescueCheck,rescueCommit,rescueCancel,dialogueProof};
 }

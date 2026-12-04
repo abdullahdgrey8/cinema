@@ -289,7 +289,7 @@ const server=http.createServer(async(req,res)=>{
     const u=new URL(req.url,origin),route=u.pathname;
     if(req.method==='POST'&&req.headers['x-cinema-token']!==token)fail('The app restarted. Refresh the connection and try again.',403);
     if(!['GET','POST','HEAD'].includes(req.method))fail('Method not allowed',405);
-    if(route==='/api/session')return json(res,{token,url:config.url,username:config.username,appVersion:'2.26.0',
+    if(route==='/api/session')return json(res,{token,url:config.url,username:config.username,appVersion:'2.27.0',
       ...(managed?{profile:'scene-preview'}:installedSecret?{profile:'installed'}:{})});
     if(route==='/api/installed/ready'&&req.method==='GET'){
       if(!installedSecret)fail('Unknown route',404);
@@ -514,6 +514,11 @@ const server=http.createServer(async(req,res)=>{
         return;
       }finally{res.off('close',disconnected);}
     }
+    if(route==='/api/subtitles/embedded'&&req.method==='POST'){
+      const b=await body(req);
+      const text=await media.embeddedSubtitle(hash(b.hash),index(b.index),index(b.streamIndex));
+      return json(res,await subtitles.import({name:'Embedded subtitles.vtt',text}));
+    }
     if(route==='/api/prepare'&&req.method==='POST'){
       const b=await body(req),context=b.rememberStart===true?sourceMemoryContext():null;
       const revision=context?sourceMemory.admission():null;
@@ -527,7 +532,7 @@ const server=http.createServer(async(req,res)=>{
         appointment={epoch,key:proof.key,playKey:proof.playKey,isCurrent:()=>appointmentEpoch()===epoch};
       }
       const result=await media.prepare(hash(b.hash),index(b.index),{retry:b.retry===true,
-        forceTranscode:b.forceTranscode===true,sourceMemory:candidate,appointment});
+        forceTranscode:b.forceTranscode===true,audioIndex:b.audioIndex,sourceMemory:candidate,appointment});
       const current=candidate?sourceMemoryContext():null;
       if(result.memoryStart&&(!current||current.scope!==candidate.scope||
         current.connectionEpoch!==candidate.connectionEpoch||sourceMemory.admission()!==revision))delete result.memoryStart;

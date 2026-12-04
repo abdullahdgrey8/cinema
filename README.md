@@ -138,6 +138,8 @@ The Plugin Guide builds suggested searches from charts and topics. Each provider
 - **Series and anime** · Use **Start watching** for your next episode or **Episodes** to pick one. Cinema can look in season and series packs and verifies the selected episode against the torrent’s file list before automatically opening a file.
 - **Player controls** · Seek within the available parts of the timeline, jump ten seconds, adjust volume, change speed from 0.5× to 2×, or open fullscreen. Picture-in-picture appears where the browser engine supports it.
 - **Playback map** · Open it in the player to inspect which parts are ready. A source can start before its full download finishes once the needed opening pieces and format information are available.
+- **Audio tracks** · Open **Audio → Audio track** to choose an embedded language. Cinema prepares the selected audio and resumes at your position.
+- **Embedded subtitles** · Open **Subtitles → Subtitles in this video** after the download finishes to choose a text subtitle track. Image subtitles require an external text subtitle.
 - **Subtitles** · Open **Subtitles** in the player to search available English captions, import SRT, VTT, ASS or SSA, and adjust the timing.
 - **Storage** · Open **Settings → Download location** to choose where new downloads go. **Playback cache** manages prepared copies separately. Closing the player lets qBittorrent continue its transfer.
 
